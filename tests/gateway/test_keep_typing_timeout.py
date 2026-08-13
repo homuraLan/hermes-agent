@@ -200,6 +200,66 @@ class TestKeepTypingTimeoutPerTick:
         )
 
     @pytest.mark.asyncio
+    async def test_max_duration_stops_refresh_loop(self, monkeypatch):
+        """When max_duration is set, the loop must stop refreshing after the
+        cap even if no stop_event is ever set — a long multi-tool turn must
+        not show a perpetual 'typing…' bubble."""
+        adapter = _StubAdapter()
+        calls = []
+
+        async def recording_send_typing(chat_id, metadata=None):
+            calls.append(chat_id)
+
+        monkeypatch.setattr(adapter, "send_typing", recording_send_typing)
+        adapter.stop_typing = MagicMock(return_value=asyncio.sleep(0))
+
+        task = asyncio.create_task(
+            adapter._keep_typing(
+                chat_id="cap-chat",
+                interval=0.2,
+                max_duration=0.5,
+            )
+        )
+        await asyncio.wait_for(task, timeout=2.0)
+
+        # ~2-3 ticks before the cap hits, then the loop exits on its own.
+        assert 1 <= len(calls) <= 5, (
+            f"expected a bounded number of send_typing ticks before "
+            f"max_duration, got {len(calls)}"
+        )
+
+    @pytest.mark.asyncio
+    async def test_max_duration_none_keeps_running(self, monkeypatch):
+        """max_duration=None (default) must preserve old behavior: the loop
+        keeps refreshing until the stop_event is set."""
+        adapter = _StubAdapter()
+        calls = []
+
+        async def recording_send_typing(chat_id, metadata=None):
+            calls.append(chat_id)
+
+        monkeypatch.setattr(adapter, "send_typing", recording_send_typing)
+        adapter.stop_typing = MagicMock(return_value=asyncio.sleep(0))
+
+        stop_event = asyncio.Event()
+        task = asyncio.create_task(
+            adapter._keep_typing(
+                chat_id="unlimited-chat",
+                interval=0.2,
+                stop_event=stop_event,
+                max_duration=None,
+            )
+        )
+        await asyncio.sleep(0.6)
+        n_before_stop = len(calls)
+        assert n_before_stop >= 2, (
+            f"loop without max_duration should keep ticking, got "
+            f"{n_before_stop} ticks"
+        )
+        stop_event.set()
+        await asyncio.wait_for(task, timeout=1.0)
+
+    @pytest.mark.asyncio
     async def test_stop_typing_refresh_blocks_late_cancel_tick(self, monkeypatch):
         """Final cleanup must not let a cancelled refresh loop send typing again."""
         adapter = _StubAdapter()

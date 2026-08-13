@@ -5082,13 +5082,20 @@ class BasePlatformAdapter(ABC):
         interval: float = 2.0,
         metadata=None,
         stop_event: asyncio.Event | None = None,
+        max_duration: float | None = None,
     ) -> None:
         """
         Continuously send typing indicator until cancelled.
-        
+
         Telegram/Discord typing status expires after ~5 seconds, so we refresh every 2
         to recover quickly after progress messages interrupt it.
-        
+
+        ``max_duration`` bounds the total time the loop keeps refreshing
+        (seconds; None = forever).  Long multi-tool turns can run for minutes;
+        without a cap the platform shows a perpetual "typing…" bubble that
+        reads as the bot being stuck.  With a cap, the indicator fades out
+        after ``max_duration`` and the eventual response still arrives.
+
         Skips send_typing when the chat is in ``_typing_paused`` (e.g. while
         the agent is waiting for dangerous-command approval).  This is critical
         for Slack's Assistant API where ``assistant_threads_setStatus`` disables
@@ -5107,10 +5114,20 @@ class BasePlatformAdapter(ABC):
         # gated on network health.  Must stay below ``interval`` so a slow
         # call gets abandoned before the next scheduled tick.
         _send_typing_timeout = max(0.25, min(1.5, interval - 0.25))
+        _started = asyncio.get_running_loop().time()
         try:
             while True:
                 if stop_event is not None and stop_event.is_set():
                     return
+                if max_duration is not None:
+                    elapsed = asyncio.get_running_loop().time() - _started
+                    if elapsed >= max_duration:
+                        logger.debug(
+                            "[%s] typing refresh loop hit max_duration=%.1fs "
+                            "for %s; stopping refresh (response still pending)",
+                            self.name, max_duration, chat_id,
+                        )
+                        return
                 if chat_id not in self._typing_paused:
                     try:
                         await asyncio.wait_for(
@@ -6224,6 +6241,11 @@ class BasePlatformAdapter(ABC):
         typing_task: Optional[asyncio.Task] = None
         if getattr(self.config, "typing_indicator", True):
             _keep_typing_kwargs: Dict[str, Any] = {"metadata": _thread_metadata}
+            # Cap the typing refresh loop so long multi-tool turns don't show
+            # a perpetual "typing…" bubble.  None keeps old unlimited behavior.
+            _typing_max = getattr(self.config, "typing_max_duration", None)
+            if _typing_max is not None:
+                _keep_typing_kwargs["max_duration"] = _typing_max
             try:
                 _keep_typing_sig = inspect.signature(self._keep_typing)
             except (TypeError, ValueError):

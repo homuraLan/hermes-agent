@@ -665,6 +665,17 @@ class PlatformConfig:
     # gateway/platforms/base.py.
     typing_indicator: bool = True
 
+    # Upper bound (seconds) for how long the per-message typing refresh loop
+    # keeps the "typing…" indicator alive while the agent processes a message.
+    # The loop refreshes every ~2s; without a cap it runs for the entire
+    # message duration, so a long multi-tool turn (minutes of SSH/API calls)
+    # shows a perpetual "typing…" bubble that reads as "the bot is stuck /
+    # keeps trying to type". With the cap, the indicator fades out after
+    # max_duration seconds and the eventual response still arrives normally.
+    # None disables the cap (preserve old behavior). Default 60s keeps short
+    # turns unchanged while bounding long ones.
+    typing_max_duration: Optional[float] = 60.0
+
     # Custom text for the working-state line on platforms whose typing
     # indicator renders text rather than a native bubble: Slack's
     # assistant.threads.setStatus line (shown next to the bot name; needs the
@@ -687,6 +698,7 @@ class PlatformConfig:
             "reply_to_mode": self.reply_to_mode,
             "gateway_restart_notification": self.gateway_restart_notification,
             "typing_indicator": self.typing_indicator,
+            "typing_max_duration": self.typing_max_duration,
         }
         if self.typing_status_text is not None:
             result["typing_status_text"] = self.typing_status_text
@@ -725,6 +737,11 @@ class PlatformConfig:
         if _typing is None:
             _typing = extra.get("typing_indicator")
 
+        # typing_max_duration takes the same two routes; float passthrough.
+        _typing_max = data.get("typing_max_duration")
+        if _typing_max is None:
+            _typing_max = extra.get("typing_max_duration")
+
         # typing_status_text takes the same two routes (top-level or bridged
         # into extra); string passthrough, no coercion.
         _typing_text = data.get("typing_status_text")
@@ -746,6 +763,7 @@ class PlatformConfig:
             reply_to_mode=data.get("reply_to_mode", "first"),
             gateway_restart_notification=_coerce_bool(_grn, True),
             typing_indicator=_coerce_bool(_typing, True),
+            typing_max_duration=_typing_max,
             typing_status_text=_typing_text,
             channel_overrides=channel_overrides,
             extra=extra,
